@@ -16,3 +16,7 @@ When there are unknowns or ambiguities, do not proceed with implementation unila
 - A judgment call is needed on implementation approach
 - The impact on existing code or architecture is uncertain
 
+## Attaching Images to Pull Requests
+
+`gh` can upload images and videos to a pull request: use `gh pr edit <number> --attach <file>` (also available on `gh pr create`). References like `![alt](./path.png)` in the body are rewritten to the uploaded asset URL. Do not ask the user to drag images into the browser; check `gh pr edit --help` if unsure.
+
