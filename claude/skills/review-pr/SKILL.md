@@ -1,4 +1,5 @@
 ---
+name: review-pr
 description: Reviews a GitHub Pull Request. Use this skill when the user asks to review a PR, check a pull request, or analyze changes in a PR (e.g., "PRをレビューして", "review PR 123", "pull requestを確認して", "review this PR").
 ---
 
@@ -6,151 +7,91 @@ description: Reviews a GitHub Pull Request. Use this skill when the user asks to
 
 ## Rules
 
-- Use `gh` CLI for all GitHub operations.
-- Never post comments to the PR unless explicitly requested by the user.
+- Use `gh` for GitHub data and `git` for local repository inspection.
+- Never post reviews or comments to the PR unless the user explicitly requests it.
 - Always display results in the terminal.
-- Focus on code quality, potential bugs, and test coverage.
+- Prioritize actionable defects over summaries, style preferences, or praise.
+- Support every finding with a concrete failure mode and a precise `file:line` reference.
+- Do not report a speculative concern as a defect. Inspect surrounding code or repository conventions first.
+- Treat existing code outside the PR as context, not as a finding, unless the change makes an existing problem newly reachable or worse.
 
 ## Steps
 
 1. **Determine PR number**
 
-   - If a PR number was provided in the conversation or as an argument, use it directly.
+   - If a PR number or URL was provided in the conversation or as an argument, use it directly.
    - Otherwise, try to detect a PR from the current branch: `gh pr view --json number -q .number`
    - If no PR is found automatically, use the AskUserQuestion tool to ask: "レビューする PR 番号を教えてください。"
 
 2. **Fetch PR information** — run the following in parallel:
 
-   - `gh pr view <pr-number> --json title,body,baseRefName,headRefName,author,additions,deletions,changedFiles`
-   - `gh pr diff <pr-number>` to get the full diff, and write it to `/tmp/pr_diff_<pr-number>.diff`
+   - `gh pr view <pr-number> --json number,title,body,url,baseRefName,headRefName,author,additions,deletions,changedFiles,commits,files`
+   - `gh pr diff <pr-number>`
+   - `gh pr checks <pr-number>`
 
-3. **Run reviews in parallel**
+3. **Review** — do this yourself, in the main conversation (no subagent needed):
 
-   Launch both reviewers at the same time using the Task tool:
+   1. Read repository instructions such as `CLAUDE.md` / `AGENTS.md` and relevant nested instruction files.
+   2. Inspect the complete diff and commit list, not only the latest commit.
+   3. Open changed files and the surrounding implementation needed to understand contracts, callers, data flow, and error handling.
+   4. Inspect relevant tests and search for analogous patterns in the codebase.
+   5. Check whether failures in `gh pr checks` are plausibly caused by the PR. Do not diagnose from a check name alone.
+   6. If the local checkout does not contain the PR head, do not switch branches without asking. Inspect content with `gh api`, `git fetch` + `git show`, or a temporary worktree instead.
 
-   **Claude review task**: Analyze the diff obtained in step 2 across the three dimensions below. Store results as **Claude findings**.
+   Evaluate the change for:
 
-   Claude review dimensions:
+   - **Correctness**: wrong conditions, boundary / off-by-one errors, invalid state transitions, stale data, broken contracts, incorrect assumptions about data or state.
+   - **Reliability**: missing or swallowed errors, partial failures, retries, concurrency / race conditions, resource cleanup, destructive behavior.
+   - **Security and privacy**: validation, authorization, injection, secrets, unintended data exposure.
+   - **Compatibility**: callers, schemas, migrations, configuration, APIs, platform or version assumptions.
+   - **Tests**: missing coverage for changed behavior, important edge cases and error paths, tests that no longer make sense, trivially true assertions.
+   - **Maintainability** (only when it causes a real problem): dead code, leftover debug statements, duplication that is likely to diverge.
 
-   ### Code Quality
-   - Readability: are names, structure, and logic clear?
-   - Consistency with surrounding code style and conventions
-   - Unnecessary complexity or duplication
-   - Dead code, unused variables, or leftover debug statements
+   Avoid findings that are only formatting preferences, optional refactors, or unsupported guesses.
 
-   ### Potential Bugs
-   - Edge cases not handled (null/empty/boundary values)
-   - Off-by-one errors or incorrect conditions
-   - Race conditions or concurrency issues
-   - Error handling: are errors caught, surfaced, or silently swallowed?
-   - Incorrect assumptions about data or state
+4. **Output**
 
-   ### Test Coverage
-   - Are new features or changed behaviors covered by tests?
-   - Are edge cases and error paths tested?
-   - Do existing tests still make sense after the change?
-   - Are tests meaningful (not just asserting trivially true things)?
+   Severity levels:
 
-   **Codex review task** _(skip only if tmux is not running)_:
+   - `Critical`: data loss, security exposure, widespread outage, or similarly severe impact.
+   - `High`: a likely user-facing failure or major behavioral regression.
+   - `Medium`: a real defect with narrower impact or a meaningful reliability problem.
+   - `Low`: a minor but actionable defect. Do not use this for cosmetic suggestions.
 
-   Run:
-   ```
-   ~/.claude/scripts/codex-review.sh <headRefName> <baseRefName> /tmp/pr_diff_<pr-number>.diff
-   ```
+   Output format:
 
-   The script handles pane detection, Codex launch if needed, instruction sending, polling, and file cleanup automatically. Store the stdout as **Codex findings**.
-
-4. **Consolidate and output**
-
-   **If Codex was run**: merge both sets of findings. Group by review dimension, noting which reviewer raised each point. If both reviewers flag the same issue, merge it into one item and note that both agree.
-
-   **If Codex was not run**: output Claude findings only, without reviewer labels.
-
-   Output format when both reviewers are available:
-
-   ```
+   ```markdown
    # PR Review: #<pr-number> — <title>
 
    **Author**: <author>
    **Changes**: +<additions> / -<deletions> across <changedFiles> files
+   **Checks**: <passing / failing summary>
 
    ---
 
-   ## Code Quality
+   ## Findings
 
-   ### Critical
-   - [Both] <file>:<line> — <description>
-   - [Claude] <file>:<line> — <description>
-   - [Codex] <file>:<line> — <description>
+   - **[High] Short imperative title** — `path/to/file.ext:42`
+     Triggering conditions, resulting behavior, and why the changed code causes it.
+   - **[Medium] ...** — `path/to/file.ext:10`
+     ...
 
-   ### Suggestions
-   - [Claude] <description>
-   - [Codex] <description>
-
-   ---
-
-   ## Potential Bugs
-
-   ### Critical
-   - ...
-
-   ### Suggestions
-   - ...
+   ## Open Questions
+   - <unresolved assumptions that affect correctness>
 
    ---
-
-   ## Test Coverage
-
-   ### Critical
-   - ...
-
-   ### Suggestions
-   - ...
-
-   ---
-
-   ## Strengths
-   - <what is done well, from either reviewer>
-
-   ---
-   **Overall**: <one-sentence summary of PR quality and readiness, based on both reviews>
+   **Overall**: <short summary of PR quality and readiness, including tests not run or areas that could not be validated>
    ```
 
-   Output format when only Claude reviewed:
+   - Order findings by severity, most severe first. Keep each cited range as small as possible.
+   - Omit `Open Questions` if there are none.
+   - If no findings remain after verification, say so clearly. Do not invent a finding to fill a section.
 
-   ```
-   # PR Review: #<pr-number> — <title>
+## Posting to GitHub
 
-   **Author**: <author>
-   **Changes**: +<additions> / -<deletions> across <changedFiles> files
+Only when the user explicitly asks to post the review:
 
-   ---
-
-   ## Code Quality
-   ### Critical
-   - <file>:<line> — <description>
-   ### Suggestions
-   - <description>
-
-   ## Potential Bugs
-   ### Critical
-   - ...
-   ### Suggestions
-   - ...
-
-   ## Test Coverage
-   ### Critical
-   - ...
-   ### Suggestions
-   - ...
-
-   ## Strengths
-   - <what is done well>
-
-   ---
-   **Overall**: <one-sentence summary>
-   ```
-
-   - Omit any sub-section that has no items.
-   - Always include at least one item in "Strengths" if the code has any positive aspects.
-   - Reference specific file paths and line numbers wherever possible.
+1. Show the exact review content before posting if it has not already been presented.
+2. Write the body to a file under `$TMPDIR` and use `gh pr review <pr-number> --comment --body-file <file>` by default.
+3. Use `--approve` or `--request-changes` only when the user explicitly selects that outcome.
+4. Return the PR URL and the action performed.
